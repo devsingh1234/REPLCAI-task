@@ -9,16 +9,10 @@ terraform {
 
 locals {
   project = "your-gcp-project-id"
-  region  = "us-central1"
+  region  = "asia-south1"
 }
 
-# ---------------------------------------------------------------------------
-# Networking — private VPC for the pipeline. Not required for GCS/Pub/Sub
-# themselves (fully managed, reached via IAM), but provisioned so that
-# workers/connectors needing private access to these services (e.g. a
-# Serverless VPC Connector for Cloud Run, or future GKE nodes) have an
-# isolated network to sit in rather than using the default VPC.
-# ---------------------------------------------------------------------------
+
 
 resource "google_compute_network" "pipeline_vpc" {
   name                    = "image-pipeline-vpc"
@@ -54,11 +48,6 @@ resource "google_compute_firewall" "allow_internal" {
   }
   source_ranges = ["10.10.0.0/24"]
 }
-
-# ---------------------------------------------------------------------------
-# Storage buckets — one per pipeline stage
-# ---------------------------------------------------------------------------
-
 resource "google_storage_bucket" "raw_uploads" {
   name                        = "${local.project}-raw-uploads"
   location                    = local.region
@@ -68,27 +57,22 @@ resource "google_storage_bucket" "raw_uploads" {
     action { type = "Delete" }
   }
 }
-
 resource "google_storage_bucket" "preprocessed" {
   name                        = "${local.project}-preprocessed"
   location                    = local.region
   uniform_bucket_level_access = true
 }
-
 resource "google_storage_bucket" "inferred" {
   name                        = "${local.project}-inferred"
   location                    = local.region
   uniform_bucket_level_access = true
 }
-
 resource "google_storage_bucket" "results" {
   name                        = "${local.project}-results"
   location                    = local.region
-  uniform_bucket_level_access = true
+  uniform_bucket_level_accesses = true
 }
 
-# Holds the input + metadata for jobs that exhausted retries (dead-lettered)
-# or were detected stuck, for manual review or reprocessing.
 resource "google_storage_bucket" "failed_jobs" {
   name                        = "${local.project}-failed-jobs"
   location                    = local.region
@@ -98,30 +82,18 @@ resource "google_storage_bucket" "failed_jobs" {
     action { type = "Delete" }
   }
 }
-
-# ---------------------------------------------------------------------------
-# Pub/Sub topics — one per stage transition, plus a shared dead-letter topic
-# ---------------------------------------------------------------------------
-
 resource "google_pubsub_topic" "preprocess_topic" {
   name = "preprocess-topic"
 }
-
 resource "google_pubsub_topic" "inference_topic" {
   name = "inference-topic"
 }
-
 resource "google_pubsub_topic" "postprocess_topic" {
   name = "postprocess-topic"
 }
-
 resource "google_pubsub_topic" "dead_letter_topic" {
   name = "pipeline-dead-letter-topic"
 }
-
-# ---------------------------------------------------------------------------
-# Subscriptions — each stage's worker pulls from its own subscription
-# ---------------------------------------------------------------------------
 
 resource "google_pubsub_subscription" "preprocess_sub" {
   name  = "preprocess-sub"
@@ -174,12 +146,6 @@ resource "google_pubsub_subscription" "postprocess_sub" {
   }
 }
 
-# ---------------------------------------------------------------------------
-# GCS -> Pub/Sub notifications, wiring each bucket's object-finalize event
-# to the topic that kicks off the next stage
-# ---------------------------------------------------------------------------
-
-# Cloud Storage's service agent needs publish rights on each target topic
 data "google_storage_project_service_account" "gcs_account" {}
 
 resource "google_pubsub_topic_iam_member" "gcs_publish_preprocess" {
@@ -224,9 +190,6 @@ resource "google_storage_notification" "inferred_notification" {
   depends_on     = [google_pubsub_topic_iam_member.gcs_publish_postprocess]
 }
 
-# ---------------------------------------------------------------------------
-# Firestore — job status tracking, polled/listened to by the frontend
-# ---------------------------------------------------------------------------
 
 resource "google_firestore_database" "job_status_db" {
   name        = "(default)"
@@ -234,11 +197,6 @@ resource "google_firestore_database" "job_status_db" {
   type        = "FIRESTORE_NATIVE"
 }
 
-# ---------------------------------------------------------------------------
-# Monitoring — alert on stale backlog per stage (a message sitting unacked
-# too long signals a stuck/dead worker). Fires into a Pub/Sub topic that a
-# lightweight function subscribes to for automated reprocessing/escalation.
-# ---------------------------------------------------------------------------
 
 resource "google_pubsub_topic" "alerting_topic" {
   name = "pipeline-stuck-job-alerts"
