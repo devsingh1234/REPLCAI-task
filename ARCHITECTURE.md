@@ -1,5 +1,7 @@
 # Architecture Fix: Asynchronous Scaling
 
+link for DFG - https://whimsical.com/divyansh-s-workspace88/async-image-pipeline-data-flow-VL4zEBE4AaTV9we1wkixEv@or4CdLRbgiu2rP2xQPqZNh454QhpGnFVjUuUD2s7k
+
 ## Why the current design fails
 
 Chaining three synchronous HTTP calls sums total latency to 15–30s — past
@@ -37,39 +39,3 @@ reprocessing, and a Cloud Monitoring alert on subscription backlog age flags
 stuck jobs automatically. Since each stage scales on its own backlog, a slow
 inference step no longer starves pre-processing — the frontend gets an
 immediate ack and never blocks on the full pipeline.
-
-## Data Flow Diagram
-
-```mermaid
-flowchart TD
-    A[Frontend] -->|1 request signed URL| B[Upload API]
-    B -->|instant response| A
-    A -->|2 upload image directly| C[(raw-uploads bucket)]
-    C -->|3 OBJECT_FINALIZE event| D[preprocess-topic]
-    D --> E[Stage 1: Pre-processing Worker]
-    E -->|read raw image| C
-    E -->|write output| F[(preprocessed bucket)]
-    E -->|4 publish next| G[inference-topic]
-    E -.->|update status| J[(Firestore: job status)]
-
-    G --> H[Stage 2: Inference Worker]
-    H -->|read| F
-    H -->|write output| K[(inferred bucket)]
-    H -->|5 publish next| L[postprocess-topic]
-    H -.->|update status| J
-
-    L --> M[Stage 3: Post-processing Worker]
-    M -->|read| K
-    M -->|write final result| N[(results bucket)]
-    M -.->|status: done + result_url| J
-
-    A -->|6 poll /status or listen| J
-    A -->|7 fetch via signed URL| N
-
-    E -.->|failed x5| DLQ1[dead-letter-topic]
-    H -.->|failed x5| DLQ1
-    M -.->|failed x5| DLQ1
-    DLQ1 --> O[(failed-jobs bucket)]
-    DLQ1 --> P[Cloud Monitoring Alert]
-```
-
